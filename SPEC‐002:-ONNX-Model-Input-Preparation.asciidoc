@@ -18,7 +18,8 @@ The ONNX model requires structured data as input, reflecting the NPC's understan
 
 Assume the ONNX model expects a JSON object with the following structure:
 
-```
++```
+
 {
   "npc_id": "npc_001",
   "scene": {
@@ -34,7 +35,8 @@ Assume the ONNX model expects a JSON object with the following structure:
     "orientation": [0, 1, 0]
   }
 }
-```
+
+```+
 
 This structure consists of:
 1. **NPC Context**:
