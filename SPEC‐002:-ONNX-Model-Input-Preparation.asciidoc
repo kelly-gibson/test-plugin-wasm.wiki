@@ -1,0 +1,139 @@
+= SPEC-002: ONNX model input preparation.
+:sectnums:
+:toc:
+
+
+Input from the whisper model and db queries should be standardized ensuring the AI model receives the correct context from the scene and object data stored in the  **SurrealDB** instance.
+
+This living document is a work in progress, so example implementations may change.
+
+---
+
+```
+=== ONNX Input Preparation
+
+The ONNX model requires structured data as input, reflecting the NPC's understanding of the environment. The input preparation process involves querying data from SurrealDB, transforming it into the required format, and handling edge cases like missing or invalid data.
+
+==== Input Structure
+
+Assume the ONNX model expects a JSON object with the following structure:
+
+```
+{
+  "npc_id": "npc_001",
+  "scene": {
+    "geometry": ["floor", "walls", "door-01", "door-02"],
+    "height_map": "heightmap_data"
+  },
+  "objects": [
+    { "id": "object-001", "type": "tool", "position": [10, 5, 2], "visible": true },
+    { "id": "object-002", "type": "item", "position": [8, 3, 1], "visible": true }
+  ],
+  "npc_state": {
+    "position": [5, 2, 1],
+    "orientation": [0, 1, 0]
+  }
+}
+```
+
+This structure consists of:
+1. **NPC Context**:
+   - ID, position, and orientation of the NPC.
+2. **Scene Geometry**:
+   - Static elements in the environment such as walls, doors, and height maps.
+3. **Visible Objects**:
+   - List of objects within the NPC's vision cone, including their type and position.
+
+==== Steps for Input Preparation
+
+1. **Data Query from SurrealDB**:
+   * Query the database for:
+     - Static scene geometry (`scene` table).
+     - Interactable objects filtered by the NPC's current level and vision cone (`objects` table).
+   * Example queries:
+     - Scene data:
+       ```sql
+       SELECT geometry, height_map FROM scene WHERE id = "level-001";
+       ```
+     - Object data:
+       ```sql
+       SELECT id, type, position FROM objects WHERE visible = true AND level_id = "level-001";
+       ```
+
+2. **Data Aggregation**:
+   * Merge results from the `scene` and `objects` queries into a single structure.
+   * Include NPC state information, such as position and orientation, from UE5's NPC actor component.
+
+   Example in Rust:
+   ```
+   fn prepare_inference_input(scene_data: Scene, objects: Vec<Object>, npc_state: NpcState) -> InferenceInput {
+       InferenceInput {
+           npc_id: npc_state.id.clone(),
+           scene: SceneInput {
+               geometry: scene_data.geometry,
+               height_map: scene_data.height_map,
+           },
+           objects: objects.into_iter().map(|obj| ObjectInput {
+               id: obj.id,
+               obj_type: obj.obj_type,
+               position: obj.position,
+               visible: true,
+           }).collect(),
+           npc_state: NpcStateInput {
+               position: npc_state.position,
+               orientation: npc_state.orientation,
+           },
+       }
+   }
+   ```
+
+3. **Data Validation**:
+   * Ensure data integrity before passing it to the ONNX model:
+     - Verify that all required fields are present (e.g., `position`, `geometry`).
+     - Filter out objects with invalid or incomplete data (e.g., missing `position`).
+   * Log warnings or errors for debugging if validation fails.
+
+4. **Serialization to JSON**:
+   * Convert the structured input into a JSON format expected by the ONNX runtime:
+   ```
+   use serde_json;
+
+   let inference_input = prepare_inference_input(scene_data, objects, npc_state);
+   let input_json = serde_json::to_string(&inference_input)
+       .expect("Failed to serialize inference input to JSON");
+   ```
+
+5. **Input Conversion for ONNX Runtime**:
+   * Pass the JSON string to the ONNX runtime:
+     - If the ONNX model expects a tensor format, flatten the JSON structure into tensors (e.g., arrays of numbers).
+     - Example:
+       - Geometry → `[1, 0, 1]` for "floor, walls, doors."
+       - Object positions → `[10, 5, 2, 8, 3, 1]`.
+
+   Conversion Example in Rust:
+   ```
+   let tensor_input: Vec<f32> = objects.iter()
+       .flat_map(|obj| obj.position.iter())
+       .copied()
+       .collect();
+   ```
+
+6. **Handling Missing Data**:
+   * If no objects are visible, pass an empty array for `objects`.
+   * If no geometry is found, pass a default fallback like `["unknown"]`.
+
+   Example:
+   ```
+   let geometry = scene_data.geometry.unwrap_or(vec!["unknown".to_string()]);
+   ```
+
+==== Example Workflow
+
+Here’s the full sequence for ONNX input preparation:
+1. Query SurrealDB for scene and object data.
+2. Aggregate data into a unified structure, including NPC state.
+3. Validate data for completeness and integrity.
+4. Serialize the input into JSON.
+5. Convert JSON to tensors (if required) and feed it into the ONNX runtime.
+
+---
