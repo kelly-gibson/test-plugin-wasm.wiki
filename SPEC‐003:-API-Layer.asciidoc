@@ -1,0 +1,168 @@
+= SPEC-003: API Layer
+:sectnums:
+:toc:
+
+
+=== API Layer Design
+
+The API Layer serves as the bridge between Unreal Engine's C++ plugin and the Rust backend, allowing the UE5 plugin to request inference or interact with the SurrealDB database through Extism.
+
+This is a living document intended to change as the project evolves, so examples given may change.
+
+==== Architecture Overview
+
+[plantuml]
+----
+@startuml
+component "Unreal Engine Plugin" as UEPlugin {
+  [UE5 Blueprint Trigger]
+  [Vision Cone Filter]
+}
+component "API Layer" as API {
+  [Extism Runtime]
+  [Rust Module]
+}
+component "Rust Backend" as Backend {
+  [Inference API]
+  [Database Handler]
+}
+UEPlugin --> API : Function Calls (C++)
+API --> Backend : Rust Function Execution
+Backend --> API : Inference Results / Database Responses
+API --> UEPlugin : Responses / Errors
+@enduml
+----
+
+==== API Layer Responsibilities
+
+* **Function Wrapping**:
+  - Expose high-level Rust functions (e.g., inference, database updates) as callable APIs for Unreal Engine.
+* **Data Serialization and Deserialization**:
+  - Convert Unreal Engine data (C++ structs/classes) into JSON or flat buffers for Rust functions.
+  - Parse results from Rust and map them back to Unreal Engine-compatible formats.
+* **Error Handling**:
+  - Capture errors from Rust code (e.g., database or inference failures) and relay them to Unreal Engine with actionable details.
+* **Extism Integration**:
+  - Use Extism to call compiled Rust WebAssembly (Wasm) functions directly from Unreal Engine.
+
+== API Layer Components
+
+1. **Function Exports (C++ to Rust)**:
+   * Define a set of high-level C++ functions callable by Unreal Engine:
+     - `RunInference`: Requests inference using data from the Vision Cone Filter.
+     - `UpdateDatabase`: Updates scene or object data in SurrealDB.
+     - `GetDatabaseState`: Queries the database for current state data.
+
+   Example in C++:
+   ```
+   class AIApi {
+   public:
+       static FString RunInference(const FString& inputJson);
+       static void UpdateDatabase(const FString& updateJson);
+       static FString GetDatabaseState(const FString& queryJson);
+   };
+
+=== Extism Runtime
+
+ - **Integrate the Extism library into the Unreal Engine plugin for Rust function execution:**
+  * Load the compiled Rust WebAssembly module at runtime.
+  * Bind Unreal Engine C++ functions to Extism plugin calls.
+
+Example in C++:
+```cpp
+ExtismPlugin* Plugin = extism_plugin_new(wasm_bytes, wasm_size, nullptr, false);
+
+FString AIApi::RunInference(const FString& inputJson) {
+    const char* result = extism_plugin_call(Plugin, "run_inference", TCHAR_TO_UTF8(*inputJson), inputJson.Len());
+    return FString(UTF8_TO_TCHAR(result));
+}
+```
+
+=== Rust Module Interface:
+
+    * Define high-level Rust functions that the Extism plugin exports for Unreal Engine:
+        * run_inference: Processes input JSON, calls the ONNX model, and returns the result.
+        * update_database: Handles database insert or update operations.
+        * get_database_state: Executes database queries and formats results for Unreal Engine.
+
+Example in Rust:
+```rust
+#[extism_function]
+pub fn run_inference(input: String) -> Result<String, String> {
+    let inference_input: InferenceInput = serde_json::from_str(&input)?;
+    let result = inference_handler::run_model(&inference_input)?;
+    Ok(serde_json::to_string(&result)?)
+}
+
+#[extism_function]
+pub fn update_database(update: String) -> Result<(), String> {
+    let db_update: DatabaseUpdate = serde_json::from_str(&update)?;
+    database_handler::update(&db_update)?;
+    Ok(())
+}
+
+#[extism_function]
+pub fn get_database_state(query: String) -> Result<String, String> {
+    let db_query: DatabaseQuery = serde_json::from_str(&query)?;
+    let result = database_handler::query(&db_query)?;
+    Ok(serde_json::to_string(&result)?)
+}
+```
+
+== Data Serialization:
+
+* **Use serde in Rust and UE5's JSON APIs in C++ for serialization and deserialization.*
+
+    Example in Rust:
+```rust
+#[derive(Serialize, Deserialize)]
+pub struct InferenceInput {
+    npc_id: String,
+    scene: SceneInput,
+    objects: Vec<ObjectInput>,
+    npc_state: NpcStateInput,
+}
+```
+Example in Unreal Engine:
+```cpp
+    FString InputJson = "{...}"; // Constructed JSON string
+    FString ResultJson = AIApi::RunInference(InputJson);
+
+    TSharedPtr<FJsonObject> ParsedJson;
+    TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ResultJson);
+    if (FJsonSerializer::Deserialize(Reader, ParsedJson)) {
+        // Parse JSON result
+    }
+```
+
+== Error Handling
+
+    * Errors from Rust functions are captured as Result types and serialized into JSON strings with error details.
+    * Unreal Engine parses these errors and logs them for debugging.
+
+Example:
+```rust
+pub fn run_inference(input: String) -> Result<String, String> {
+    if input.is_empty() {
+        return Err("Input data is empty".to_string());
+    }
+    // Normal processing
+}
+```
+
+=== Unreal Engine error handling
+
+```cpp
+    FString Result = AIApi::RunInference(InputJson);
+    if (Result.Contains("error")) {
+        UE_LOG(LogTemp, Error, TEXT("Inference error: %s"), *Result);
+    }
+```
+
+=== Extism API Lifecycle
+
+  * Load the Wasm plugin during the Unreal Engine plugin initialization.
+  * Call Rust functions dynamically using Extism.
+  * Unload the Wasm module when the Unreal Engine plugin shuts down to free resources.
+
+
