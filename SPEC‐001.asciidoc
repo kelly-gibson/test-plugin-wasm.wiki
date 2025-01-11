@@ -1,0 +1,348 @@
+= SPEC-001: Scene-Aware and Object-Aware NPC Interactions Using an ONNX Model with database integration.
+:sectnums:
+:toc:
+
+
+== Background
+
+This design aims to create a plugin for Unreal Engine 5 (UE5) to enable scene-aware and object-aware interactions using ONNX-based AI models. The system will dynamically populate a database with scene and object information from the game environment, use the ONNX model for decision-making via inference, and trigger contextually appropriate animations and actions in-game.
+
+== How it Works:
+
+  * Rust code is compiled into WebAssembly (Wasm).
+  * Unreal Engine loads and executes the Wasm module via the Extism runtime.
+  * C++ from within Unreal Engine invokes functions exposed in the Wasm module.
+
+== Requirements
+
+- **Must Have**
+  * A mechanism to extract and update scene and object data dynamically from UE5 into a structured database.
+  * Integration with ONNX to run inference on extracted data for decision-making.
+  * An API layer to allow the plugin to call Rust-based inference functions using Extism.
+  * A mechanism to trigger UE5 Blueprint classes based on inference results, enabling animations or actions.
+  * Support for real-time interaction, ensuring minimal latency during inference and response.
+
+- **Should Have**
+  * Configurability of ONNX model inputs and outputs for easy adaptation to various game requirements.
+  * Logging and debugging capabilities to trace inference workflows and data pipelines.
+
+- **Could Have**
+  * Support for multiple ONNX models to handle specialized scenarios in parallel.
+
+- **Won’t Have**
+  * Support for non-ONNX models in this initial version.
+  * Integration with external game engines besides Unreal Engine 5.
+
+== Method
+
+The architecture of the plugin consists of several key components working together to enable scene-aware and object-aware interactions. The overall structure is divided into the following layers:
+
+=== Architecture Design
+
+[plantuml]
+----
+@startuml
+actor NPC as npc
+database "SurrealDB" as db
+component "Unreal Engine Plugin" as plugin {
+  component "Level Loader" as loader
+  component "Object Tracker" as tracker
+  component "Vision Cone Filter" as vision
+  component "ONNX Inference Handler" as handler
+  component "Blueprint Trigger" as blueprint
+}
+component "Rust Backend" as rust {
+  component "Inference API" as api
+  component "Database Handler" as dbhandler
+}
+npc --> vision : Collect scene and objects
+vision --> db : Update database
+dbhandler --> db : Manage database
+plugin --> api : Send query for inference
+api --> handler : Call ONNX model
+handler --> plugin : Return inference result
+plugin --> blueprint : Trigger animation or action
+@enduml
+----
+
+=== Scene and Object Data Pipeline
+
+1. **Scene Data Extraction**:
+   * **Trigger**: When a level is loaded in UE5.
+   * **Behavior**: 
+     - The **Level Loader** component collects static scene data such as the height map, walls, floors, doors, and meshes.
+     - These details are stored in **SurrealDB** with structured schemas (detailed below).
+
+2. **Object Data Collection**:
+   * **Trigger**: At runtime, based on NPC vision cone updates.
+   * **Behavior**:
+     - The **Object Tracker** dynamically identifies interactable objects within the NPC's vision cone.
+     - Objects outside the current level or vision cone are purged from **SurrealDB** to optimize storage and inference.
+
+3. **Vision Cone Filtering**:
+   * **Mechanism**: 
+     - NPC vision cone calculations are performed using UE5's line-of-sight and visibility APIs.
+     - Data about visible scene elements and objects is filtered and passed to the database for inference.
+
+=== ONNX Inference Workflow
+
+1. **Database Query**:
+   * **SurrealDB** organizes data into a schema designed to represent the current state of the NPC's visible world:
+     ```json
+     {
+       "scene": {
+         "id": "level-001",
+         "geometry": ["floor", "walls", "door-01", "door-02"],
+         "height_map": "heightmap_data"
+       },
+       "objects": [
+         { "id": "object-001", "type": "tool", "position": [10, 5, 2] },
+         { "id": "object-002", "type": "item", "position": [8, 3, 1] }
+       ]
+     }
+     ```
+   * The **Database Handler** queries this data and formats it as input for the ONNX model.
+
+2. **ONNX Model Execution**:
+   * The **Inference API** calls the ONNX model using the `Surrealml-core` library in Rust.
+   * Model input/output configuration is defined in a `.json` file to support flexibility for future model updates.
+
+3. **Inference Results**:
+   * The ONNX model outputs decision data, such as the next action or interaction target.
+   * This data is sent back to the plugin via Extism for integration into UE5.
+
+=== Blueprint Integration
+
+* The plugin processes inference results and triggers corresponding UE5 Blueprint classes for animations or actions.
+* Example:
+  - If the ONNX model predicts a "pick up item" action, the plugin calls a predefined Blueprint that handles item pickup animations.
+
+== Implementation
+
+The implementation involves the following steps to ensure the architecture is functional and aligns with Unreal Engine 5’s plugin framework, Rust integration via Extism, and SurrealDB.
+
+=== Step 1: Unreal Engine Plugin Development
+
+1. **Plugin Initialization**:
+   * Create a UE5 plugin project using C++.
+   * Define the plugin structure with modules for:
+     - **Level Loader**
+     - **Object Tracker**
+     - **Vision Cone Filter**
+     - **ONNX Inference Handler**
+     - **Blueprint Trigger**
+
+2. **Scene Data Collection**:
+   * Implement the **Level Loader**:
+     - Use UE5’s level loading events to trigger scene data collection when a level is loaded.
+     - Parse static geometry (e.g., walls, floors, doors) using UE5’s geometry processing APIs.
+     - Populate the initial data in **SurrealDB** using Rust-backed database calls.
+
+3. **Object Tracking**:
+   * Implement the **Object Tracker**:
+     - Use UE5’s object detection functions (e.g., `LineTraceSingleByChannel` or `SphereOverlapActors`) to track interactable objects.
+     - Dynamically update the database with objects visible to the NPC at runtime.
+     - Implement logic to purge objects outside the NPC’s vision cone or current level.
+
+4. **Vision Cone Filtering**:
+   * Implement the **Vision Cone Filter**:
+     - Use UE5’s AI perception or custom visibility calculations to filter objects within the NPC’s vision.
+     - Pass filtered data to the database for storage and inference.
+
+=== Step 2: SurrealDB Integration
+
+1. **Database Setup**:
+   * Set up a SurrealDB in-memory instance locally for development.
+   * Define schemas for:
+     - **Scene Data**: Static level geometry, height maps, etc.
+     - **Object Data**: Interactable objects with attributes like ID, type, position, and tags.
+
+2. **Database Interaction**:
+   * Use the **Rust SurrealDB Client** to interact with the database.
+   * Implement a Rust module to:
+     - Insert, update, and query scene and object data.
+     - Optimize queries to ensure low latency during runtime.
+
+=== Step 3: ONNX Inference Integration
+
+1. **Inference API Development**:
+   * Implement a Rust-based **Inference API** using the `onnxruntime` crate.
+   * Configure ONNX model inputs and outputs:
+     - Input: Scene and object data formatted as JSON.
+     - Output: Predicted action or decision.
+   * Add error handling for model loading, execution, and invalid inputs.
+
+2. **Extism Integration**:
+   * Use Extism to create a WebAssembly (Wasm) plugin wrapping the Rust code.
+   * Compile the Rust code to a Wasm module.
+   * Implement UE5 C++ code to call Extism for Rust-based inference.
+
+=== Step 4: Blueprint Integration
+
+1. **Blueprint Triggering**:
+   * Create UE5 Blueprints for common actions, such as:
+     - Playing animations.
+     - Interacting with objects (e.g., picking up, opening doors).
+   * Implement functions in the plugin to call these Blueprints based on inference results.
+
+2. **Event Binding**:
+   * Use UE5’s event system to bind NPC decision outputs to Blueprint triggers.
+
+=== Step 5: Testing and Optimization
+
+1. **Testing**:
+   * Test individual components, such as:
+     - Database interaction with scene and object data.
+     - ONNX model inference with various inputs.
+     - Vision cone filtering logic.
+   * Conduct end-to-end testing to validate the entire pipeline.
+
+2. **Optimization**:
+   * Optimize database queries for runtime performance.
+   * Reduce latency in ONNX inference by batching or precomputing inputs where possible.
+
+== Milestones
+
+=== Milestone 1: Project Setup and Basic Plugin Framework
+
+* **Objectives**:
+  - Set up the Unreal Engine plugin project.
+  - Integrate the Extism runtime into Unreal Engine.
+  - Create a Rust project with a basic WebAssembly module to verify the Extism integration.
+
+* **Dependencies**:
+  - Extism SDK installation in the UE5 project.
+  - Unreal Engine development environment setup.
+  - Rust development toolchain installed.
+
+* **Completion Criteria**:
+  - Unreal Engine successfully loads and calls a basic Rust function exported via Extism.
+  - A simple Wasm function, such as `add_two_numbers`, is callable and returns correct results to Unreal Engine.
+
+---
+
+=== Milestone 2: ONNX Inference Handler in Rust
+
+* **Objectives**:
+  - Implement ONNX model loading and inference logic in Rust.
+  - Define JSON input and output schemas for the ONNX inference API.
+  - Create unit tests to verify ONNX model execution.
+
+* **Dependencies**:
+  - ONNX Runtime configured and functional in the Rust project.
+  - Test ONNX model available for use during development.
+
+* **Completion Criteria**:
+  - A standalone Rust application successfully loads the ONNX model and performs inference using test inputs.
+  - JSON input and output match the expected format for Unreal Engine integration.
+
+---
+
+=== Milestone 3: SurrealDB Integration
+
+* **Objectives**:
+  - Integrate the SurrealDB Rust client to store and query scene and object data.
+  - Define schemas for static scene geometry, dynamic objects, and NPC state.
+  - Add database management functions (e.g., insert, update, query, purge).
+
+* **Dependencies**:
+  - SurrealDB instance set up and accessible during development.
+  - Database schema aligned with ONNX input requirements.
+
+* **Completion Criteria**:
+  - The Rust application can insert and query data from SurrealDB.
+  - Database functions are unit-tested with mock inputs to ensure correctness.
+
+---
+
+=== Milestone 4: ONNX API as WebAssembly Module
+
+* **Objectives**:
+  - Expose ONNX inference logic as a WebAssembly module using Extism.
+  - Implement serialization and deserialization of JSON data for input/output.
+  - Handle errors gracefully, ensuring the Wasm module returns structured error responses.
+
+* **Dependencies**:
+  - Completion of ONNX Inference Handler (Milestone 2).
+  - Extism integration tested (Milestone 1).
+
+* **Completion Criteria**:
+  - Unreal Engine can call the Wasm module via Extism and receive valid inference results.
+  - Errors (e.g., invalid inputs, model loading issues) are logged and returned to Unreal Engine.
+
+---
+
+=== Milestone 5: Vision Cone Filter and Data Pipeline in Unreal Engine
+
+* **Objectives**:
+  - Implement Vision Cone Filter logic to identify visible objects and geometry within the NPC's field of view.
+  - Collect and serialize scene and object data for database storage.
+  - Connect Vision Cone Filter to SurrealDB for runtime updates.
+
+* **Dependencies**:
+  - Unreal Engine plugin setup (Milestone 1).
+  - SurrealDB integration (Milestone 3).
+
+* **Completion Criteria**:
+  - Vision Cone Filter correctly identifies and filters objects within the NPC’s field of view.
+  - Scene and object data is serialized and stored in SurrealDB.
+  - Database is updated dynamically as NPC visibility changes.
+
+---
+
+=== Milestone 6: Blueprint Integration and Action Triggering
+
+* **Objectives**:
+  - Create UE5 Blueprints for common NPC actions (e.g., animations, object interaction).
+  - Integrate the ONNX inference output with Blueprint triggers.
+  - Ensure seamless execution of actions based on the ONNX model's decision.
+
+* **Dependencies**:
+  - ONNX inference API integrated with Unreal Engine (Milestone 4).
+  - Vision Cone Filter operational (Milestone 5).
+
+* **Completion Criteria**:
+  - Blueprint triggers execute correctly based on ONNX model outputs.
+  - A sample scenario demonstrates an NPC performing context-aware actions in response to runtime inputs.
+
+---
+
+=== Milestone 7: End-to-End Testing and Optimization
+
+* **Objectives**:
+  - Conduct end-to-end testing of the entire pipeline:
+    - Scene and object data collection.
+    - ONNX inference.
+    - Action triggering via Blueprints.
+  - Optimize performance by reducing latency in database operations and inference.
+  - Add logging and error handling for debugging.
+
+* **Dependencies**:
+  - All previous milestones completed.
+
+* **Completion Criteria**:
+  - The plugin performs inference and triggers actions in real-time with acceptable latency.
+  - Logs provide clear insights into data processing and error states.
+  - No critical bugs are present in the end-to-end pipeline.
+
+---
+
+=== Milestone 8: Documentation and Deployment
+
+* **Objectives**:
+  - Write detailed documentation for developers and users, including:
+    - How to set up and use the plugin.
+    - Extism API integration instructions.
+    - ONNX model configuration details.
+  - Package the plugin for deployment (e.g., distribute as a UE5 plugin).
+
+* **Dependencies**:
+  - Completion of all previous milestones.
+
+* **Completion Criteria**:
+  - Comprehensive documentation is available for developers.
+  - Plugin is packaged and installable in other Unreal Engine projects.
+
+
+
+
